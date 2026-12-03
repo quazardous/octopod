@@ -512,6 +512,9 @@ interface Project {
   name: string; root: string; compose: string[];
   routes: { service: string; url: string; port?: number; portSource?: 'declared' | 'compose' | 'image' | 'guess' }[];
   problem?: string;         // in a list: why this project cannot be read; the others are listed anyway
+  // in a list: its containers, every instance and variant beside it together; `last`, when one
+  // last ran (now when one runs), ISO 8601. Absent when Docker does not answer.
+  activity?: { containers: number; running: number; last?: string };
   group?: string; tags?: string[];
 }
 interface ProjectStatus extends Project {
@@ -597,6 +600,7 @@ and refuses to run below the version it needs. What it may rely on, from 0.1.0:
   - `variants` (0.9.0): `variants:` in `octopod.yaml`, `up --variant`, `variant` in a status.
   - `beside` (0.10.0): a variant's `url:`, run beside the project; `down --variant`, `exec --variant`,
     `beside` in a status.
+  - `activity` (0.14.0): `activity` on each project of `GET /v1/projects` (`list --json`).
 - **The CLI, with `--json`**: `version`, `register <dir>`, `plan <dir>`, `recipes`,
   `up <project>`, `status <project>`, `restart <project> --service <s>`,
   `exec <project> <service> --timeout <ms> -- <argv…>` (its answer's `mode` included),

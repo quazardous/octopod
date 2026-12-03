@@ -33,7 +33,7 @@ export const CONTRACT = 1;
  * What this octopod adds to contract 1, by name: a client checks for the feature it needs,
  * since an older octopod speaks contract 1 too without it. Absent before 0.2.0: none.
  */
-export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside'];
+export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity'];
 
 export async function version(): Promise<{ version: string; contract: number; features: string[] }> {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -97,11 +97,24 @@ export interface Project {
   routes: Route[];
   /** Why the project cannot be read (a broken octopod.yaml, a recipe that does not load): listed anyway. */
   problem?: string;
+  /**
+   * Its containers, every instance and variant beside it together: how many there are, how
+   * many run, and when one last ran (now, when one runs). Absent when Docker does not answer.
+   */
+  activity?: Activity;
   /** Its group and tags, from its octopod.yaml. */
   group?: string;
   tags?: string[];
   /** The services group N shares (`<N>-shared`): not a project, shown in the projects that use them. */
   sharedOf?: string;
+}
+
+/** A project's containers at a glance: for a list, without a status per project. */
+export interface Activity {
+  containers: number;
+  running: number;
+  /** When one of them last ran, ISO 8601; absent when none ever did. */
+  last?: string;
 }
 
 /** What a project takes on disk, in bytes, by what it is: only `data` is never pruned. */
@@ -1048,7 +1061,45 @@ export class Octopod {
   async list(filter: { group?: string; tag?: string } = {}): Promise<Project[]> {
     const out: Project[] = [];
     const filtered = filter.group !== undefined || filter.tag !== undefined;
-    for (const [name, root] of Object.entries(await this.registry())) {
+    const registry = await this.registry();
+    const activity = await this.activity(Object.keys(registry)).catch(() => undefined);
+    for (const project of await this.listed(registry, filter, filtered)) {
+      const seen = activity?.get(project.name);
+      out.push(activity ? { ...project, activity: seen ?? { containers: 0, running: 0 } } : project);
+    }
+    return out;
+  }
+
+  /**
+   * Every project's containers, from two Docker calls whatever their number: each is the
+   * project's by its compose project, an instance's (`<name>-<n>`) or a variant's beside it.
+   */
+  private async activity(names: string[]): Promise<Map<string, Activity>> {
+    const out = new Map<string, Activity>();
+    const ids = (await this.docker.run(['ps', '-aq', '--filter', 'label=com.docker.compose.project'])).split('\n').map((l) => l.trim()).filter(Boolean);
+    if (ids.length === 0) return out;
+    const format = '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "' + BESIDE_LABEL + '"}}|{{.State.Running}}|{{.State.StartedAt}}|{{.State.FinishedAt}}';
+    const lines = (await this.docker.run(['inspect', '--format', format, ...ids])).split('\n').filter(Boolean);
+    const known = new Set(names);
+    for (const line of lines) {
+      const [compose = '', beside = '', running, started = '', finished = ''] = line.split('|');
+      const instance = /^(.+)-(\d+)$/.exec(compose);
+      const name = beside && known.has(beside) ? beside : known.has(compose) ? compose : instance && known.has(instance[1]!) ? instance[1]! : undefined;
+      if (!name) continue;
+      const seen = out.get(name) ?? { containers: 0, running: 0 };
+      seen.containers += 1;
+      // Docker's zero time (0001-01-01) for a container that never started or stopped.
+      const at = running === 'true' ? new Date().toISOString() : [started, finished].filter((t) => !t.startsWith('0001')).sort().pop();
+      if (running === 'true') seen.running += 1;
+      if (at && (!seen.last || at > seen.last)) seen.last = at;
+      out.set(name, seen);
+    }
+    return out;
+  }
+
+  private async listed(registry: Record<string, string>, filter: { group?: string; tag?: string }, filtered: boolean): Promise<Project[]> {
+    const out: Project[] = [];
+    for (const [name, root] of Object.entries(registry)) {
       try {
         const project = await this.project(await this.declaration(name));
         if (filter.group !== undefined && project.group !== filter.group) continue;

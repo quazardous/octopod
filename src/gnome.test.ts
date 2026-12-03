@@ -12,7 +12,9 @@ import { enabledWith, GNOME_SOURCE, GNOME_UUID, installGnomeExtension, type Runn
 
 type Look = { up: boolean; dockerDown: boolean; line: string; title: string };
 const load = async <T>(file: string): Promise<T> => (await import(pathToFileURL(join(GNOME_SOURCE, file)).href)) as T;
-const { trayLook, projectLabel, projectState, actionNotice, codeNotice } = await load<{
+const { trayLook, projectLabel, projectState, actionNotice, codeNotice, menuProjects, projectMark } = await load<{
+  menuProjects: (p: unknown[], now?: number) => { shown: { name: string }[]; hidden: number };
+  projectMark: (p: unknown) => string;
   trayLook: (edge: unknown, why: string, projects: unknown[], version: unknown, hint?: string) => Look;
   projectLabel: (p: unknown) => string;
   projectState: (s: unknown) => string;
@@ -31,6 +33,24 @@ const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status =
 describe('the GNOME extension, outside the shell', () => {
   it('keeps its logic free of the shell: look.js and actions.js import nothing', async () => {
     for (const f of ['look.js', 'actions.js']) expect(await readFile(join(GNOME_SOURCE, f), 'utf8'), f).not.toMatch(/^\s*import\s/m);
+  });
+
+  it('lists the projects that run, ran this week or are broken; each with its state', () => {
+    const now = Date.parse('2026-12-03T12:00:00Z');
+    const projects = [
+      { name: 'up', activity: { containers: 2, running: 2 } },
+      { name: 'partial', activity: { containers: 2, running: 1 } },
+      { name: 'recent', activity: { containers: 1, running: 0, last: '2026-11-30T12:00:00Z' } },
+      { name: 'old', activity: { containers: 1, running: 0, last: '2026-11-20T12:00:00Z' } },
+      { name: 'never', activity: { containers: 0, running: 0 } },
+      { name: 'broken', problem: 'no octopod.yaml', activity: { containers: 0, running: 0 } },
+    ];
+    const { shown, hidden } = menuProjects(projects, now);
+    expect(shown.map((p) => p.name)).toEqual(['up', 'partial', 'recent', 'broken']);
+    expect(hidden).toBe(2);
+    expect(projects.map(projectMark)).toEqual(['up', 'partial', 'down', 'down', 'down', 'problem']);
+    // An API that says nothing of the containers: every project, as before.
+    expect(menuProjects([{ name: 'a' }, { name: 'b' }], now)).toEqual({ shown: [{ name: 'a' }, { name: 'b' }], hidden: 0 });
   });
 
   it('says what the tray says, case by case', () => {

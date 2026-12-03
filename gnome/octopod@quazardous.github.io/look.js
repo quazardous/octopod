@@ -27,6 +27,29 @@ export function trayLook(edge, why, projects, version, dockerHint = 'is the Dock
     return {up: true, dockerDown: false, line: `The edge runs${port} - ${some}`, title: `octopod${v}`};
 }
 
+/** How long a project that does not run stays in the menu after it last ran. */
+export const ACTIVE_DAYS = 7;
+
+/**
+ * The projects the menu lists: those that run, or ran in the last ACTIVE_DAYS days, or that
+ * have a problem; `hidden`, how many others. Every one when the API says nothing of their
+ * containers (Docker not answering, an older octopod).
+ */
+export function menuProjects(projects, now = Date.now()) {
+    const all = (projects || []).filter(Boolean);
+    const since = now - ACTIVE_DAYS * 24 * 3600 * 1000;
+    const shown = all.filter((p) => p.problem || !p.activity || p.activity.running > 0 || (p.activity.last && Date.parse(p.activity.last) >= since));
+    return {shown, hidden: all.length - shown.length};
+}
+
+/** A project's state at a glance: up (all run), partial, down, or problem. */
+export function projectMark(project) {
+    if (project.problem) return 'problem';
+    const a = project.activity;
+    if (!a || a.running === 0) return 'down';
+    return a.running === a.containers ? 'up' : 'partial';
+}
+
 /** A project's menu entry: its name, and a mark when it has a problem. */
 export function projectLabel(project) {
     return project.problem ? `${project.name} (!)` : String(project.name);

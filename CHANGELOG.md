@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `GET /v1/projects` gives each project its `activity`: how many containers it has, how many
+  run, and when one last ran, read in two Docker calls for every project together. The
+  feature is named `activity` in `/v1/version`.
+
+### Changed
+
+- The GNOME extension's menu lists the projects that run, that ran in the last 7 days, or
+  that cannot be read; a line says how many others the console has. Each project's name
+  follows a dot of its state: green when everything runs, yellow when part of it does, grey
+  when stopped, red when it cannot be read.
+
 ## [0.13.0] - 2026-11-11
 
 ### Changed

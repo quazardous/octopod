@@ -66,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('the API', () => {
     const created = await call('POST', '/v1/projects', { root: join(base, 'demo') });
     expect(created.status).toBe(201);
     expect(created.json).toEqual({ name: 'demo', root: join(base, 'demo'), compose: [join(base, 'demo', 'docker-compose.yml')], routes: [{ service: 'web', url: 'http://api.demo.octopod.localhost:18499' }] });
-    expect((await call('GET', '/v1/projects')).json).toEqual([created.json]);
+    expect((await call('GET', '/v1/projects')).json).toEqual([{ ...(created.json as object), activity: { containers: 0, running: 0 } }]);
   });
 
   it('registers the project of a folder when it is not yet, once, and refuses its name from another folder', async () => {
@@ -135,7 +135,7 @@ describe.skipIf(process.platform === 'win32')('the API', () => {
 
   it('says its version and the contract it speaks, from package.json', async () => {
     const { version } = JSON.parse(await readFile(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
-    expect((await call('GET', '/v1/version')).json).toEqual({ version, contract: 1, features: ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside'] });
+    expect((await call('GET', '/v1/version')).json).toEqual({ version, contract: 1, features: ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity'] });
   });
 
   it('reports the edge as stopped when nothing runs', async () => {

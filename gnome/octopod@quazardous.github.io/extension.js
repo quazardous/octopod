@@ -20,7 +20,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {defaultSocketPath, getJson} from './octopodClient.js';
-import {actionNotice, codeNotice, projectLabel, projectState, trayLook} from './look.js';
+import {ACTIVE_DAYS, actionNotice, codeNotice, menuProjects, projectLabel, projectMark, projectState, trayLook} from './look.js';
 import {COMMANDS, START_SERVICE, describe, octopodArgv} from './actions.js';
 
 // The edge's state for the icon, often and cheaply; the projects when the menu opens, and
@@ -30,6 +30,8 @@ const PROJECTS_INTERVAL_S = 60;
 // A read that hangs must not pile up inside the shell.
 const READ_TIMEOUT_MS = 2000;
 const GITHUB_URL = 'https://github.com/quazardous/octopod';
+// The dots' colours, GNOME's palette: running, partly, stopped, broken.
+const MARK_COLORS = {up: '#33d17a', partial: '#f6d32d', down: '#77767b', problem: '#e01b24'};
 
 const OctopodIndicator = GObject.registerClass(
 class OctopodIndicator extends PanelMenu.Button {
@@ -130,8 +132,13 @@ class OctopodIndicator extends PanelMenu.Button {
         if (this._edge && this._edge.dashboard) this._link('Traefik dashboard', this._edge.dashboard);
 
         if (this._projects.length > 0) {
+            const {shown, hidden} = menuProjects(this._projects);
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Projects'));
-            for (const project of this._projects) this._project(project);
+            for (const project of shown) this._project(project);
+            if (hidden > 0) {
+                const more = new PopupMenu.PopupMenuItem(`${hidden} more, idle for ${ACTIVE_DAYS} days: in the console`, {reactive: false, style_class: 'octopod-muted'});
+                this.menu.addMenuItem(more);
+            }
         }
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -142,6 +149,9 @@ class OctopodIndicator extends PanelMenu.Button {
 
     _project(project) {
         const sub = new PopupMenu.PopupSubMenuMenuItem(projectLabel(project));
+        // Its state at a glance: a dot of its colour before its name.
+        const mark = projectMark(project);
+        sub.label.clutter_text.set_markup(`<span foreground="${MARK_COLORS[mark]}">\u25CF</span>  ${GLib.markup_escape_text(projectLabel(project), -1)}`);
         const state = new PopupMenu.PopupMenuItem(project.problem ? project.problem : '…', {reactive: false});
         sub.menu.addMenuItem(state);
         for (const route of project.routes || []) this._link(route.url.replace(/^http:\/\//, ''), route.url, sub.menu);
