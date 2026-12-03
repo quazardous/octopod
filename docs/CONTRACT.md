@@ -15,6 +15,9 @@ compose:                   # default: the first of compose.yaml / compose.yml / 
 env_file: compose.env      # optional: variables for the compose files, inside the project; compose's own .env otherwise
 group: m2m                 # optional: a DNS label, to find the project among the others
 tags: [php, legacy]        # optional: DNS labels, up to 16
+labels:                    # optional: free labels, up to 32, on every container of the project
+  org.admi.role: shop
+branch: main               # optional: the branch the code its containers mount is expected on
 expose:
   - service: web           # a service of the compose project
     port: 3000             # optional: the port it listens on, inside its container
@@ -43,6 +46,18 @@ Rules, checked when the project is registered and every time it is brought up:
   `redis`). A group's name is at most 57 characters (`group-<group>` is a label).
 - Every `service` exists in the compose configuration; every host is used once.
 
+**Labels and the code.** `labels` are put on every container of the project as Docker
+labels (Portainer and scripts read them as the console does); a key is `[a-z0-9._-]`, at
+most 128, and the `octopod.`, `traefik.` and `com.docker.` ones are refused. A variant's
+`labels` are added to the project's, or change them, on the containers it runs; its `branch`
+is the one expected of its code. The code a service serves is read when its status is asked,
+never stored: each folder its containers bind-mount that is in a git work tree, and that
+git does not ignore there (`.octopod/`'s data, caches and homes are not code), gives its
+work tree, `origin` remote, branch, commit, uncommitted changes to tracked files, and how
+far ahead and behind its upstream it is, as of the last fetch (octopod never fetches). A
+work tree behind its upstream, with uncommitted changes, or on another branch than
+`branch` is a warning.
+
 **Variants.** A variant is a set of changes over the declaration, declared once and chosen
 at `up`, never by editing the versioned file: the step below making another project, for a
 migration of a version (PHP, a database, a library) on the same code, or a branch close to
@@ -53,6 +68,8 @@ variants:
   php71:
     summary: PHP 7.1, the PHP 7 branch
     workspace: ../php7               # instead of the declaration's
+    labels: { org.admi.role: preprod } # over the project's
+    branch: php7                     # the branch its code is expected on
     compose: [compose.php71.yaml]    # added after the project's own files
     services:
       app: { php: "7.1" }            # merged over the declaration's app, key by key; a new service is added
@@ -512,6 +529,8 @@ interface Project {
   name: string; root: string; compose: string[];
   routes: { service: string; url: string; port?: number; portSource?: 'declared' | 'compose' | 'image' | 'guess' }[];
   problem?: string;         // in a list: why this project cannot be read; the others are listed anyway
+  labels?: Record<string, string>;  // its `labels:`, Docker labels on its containers
+  branch?: string;          // the branch its code is expected on (`branch:`)
   // in a list: its containers, every instance and variant beside it together; `last`, when one
   // last ran (now when one runs), ISO 8601. Absent when Docker does not answer.
   activity?: { containers: number; running: number; last?: string };
@@ -521,15 +540,25 @@ interface ProjectStatus extends Project {
   instance?: number;        // this status is of instance N
   instances?: number[];     // the project's other instances up (on instance 1's status)
   services: { service: string; state: string; health?: string;
-    programs?: { program: string; state: string; detail: string }[] }[];  // programs: a running supervised service's
+    programs?: { program: string; state: string; detail: string }[];  // programs: a running supervised service's
+    code?: Code[] }[];      // code: the git work trees its containers mount, read now
   variant?: string;         // the variant it runs (up --variant)
   variants?: { name: string; summary?: string; url?: string }[];  // those octopod.yaml declares
   beside?: {                // the variants beside it (with a url), up or not
     variant: string; project: string;  // project: its compose project, <project>-<variant>
     routes: { service: string; url: string; port?: number }[];
-    services: { service: string; state: string; health?: string }[];
+    services: { service: string; state: string; health?: string; code?: Code[] }[];
+    labels?: Record<string, string>; branch?: string;  // the project's, the variant's over them
   }[];
   warnings?: string[];
+}
+interface Code {
+  path: string;             // the work tree: the clone or the worktree
+  repo?: string;            // its origin remote, short
+  branch?: string;          // absent when HEAD is detached
+  commit: string;           // short
+  dirty: boolean;           // uncommitted changes to tracked files
+  upstream?: string; ahead?: number; behind?: number;  // as of the last fetch
 }
 ```
 
@@ -600,6 +629,8 @@ and refuses to run below the version it needs. What it may rely on, from 0.1.0:
   - `variants` (0.9.0): `variants:` in `octopod.yaml`, `up --variant`, `variant` in a status.
   - `beside` (0.10.0): a variant's `url:`, run beside the project; `down --variant`, `exec --variant`,
     `beside` in a status.
+  - `code` (0.14.0): `labels:` and `branch:` in `octopod.yaml`, `labels` and `branch` on a
+    project, `code` on its services in a status.
   - `activity` (0.14.0): `activity` on each project of `GET /v1/projects` (`list --json`).
 - **The CLI, with `--json`**: `version`, `register <dir>`, `plan <dir>`, `recipes`,
   `up <project>`, `status <project>`, `restart <project> --service <s>`,

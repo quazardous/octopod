@@ -427,6 +427,13 @@ export function projectOverride(
       networks: Object.fromEntries([...existing.map((n) => [n, {}]), ['octopod_edge', {}]]),
     };
   }
+  // The declared labels on every service; octopod's own, above, are never theirs to change.
+  if (declaration.labels) {
+    for (const name of Object.keys(services)) {
+      const current = out[name] as { labels?: Record<string, string> } | undefined;
+      out[name] = { ...current, labels: { ...declaration.labels, ...current?.labels } };
+    }
+  }
   // `internal`: Traefik reaches the project's containers over it, and nothing else does —
   // the edge network must not become a way out to the internet for a project that has no
   // egress of its own.

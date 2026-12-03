@@ -189,6 +189,14 @@ describe('a project override', () => {
     expect(Object.keys(override.services.api.networks)).toEqual(['backend', 'octopod_edge']);
   });
 
+  it('puts the declared labels on every service, and never lets them change octopod\'s', () => {
+    const labelled = { ...DEMO, labels: { 'org.admi.role': 'shop', 'octopod.project': 'other' } };
+    const services = (projectOverride('octopod', labelled, { web: {}, api: {}, db: {} }) as { services: Record<string, { labels: Record<string, string> }> }).services;
+    expect(services.db!.labels).toEqual({ 'org.admi.role': 'shop', 'octopod.project': 'other' });
+    expect(services.web!.labels['org.admi.role']).toBe('shop');
+    expect(services.web!.labels['octopod.project']).toBe('demo');
+  });
+
   it('refuses an exposure of a service the project does not have', () => {
     expect(() => projectOverride('octopod', DEMO, { web: {} })).toThrow(/service "api" is not in/);
   });

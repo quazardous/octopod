@@ -12,6 +12,7 @@ import { CookieJar, edgeRequest, edgeUrl, follow, type Cookie } from './edgeClie
 import { createConnection, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { CodeReader, codeWarnings, type CodeState } from './code.js';
 import { DECLARATION_FILE, loadDeclaration, withInstance, type Declaration } from './declaration.js';
 import { lintDockerfile } from './recipes/lint.js';
 import { BUILTIN_RECIPES, envRecipeDirs, loadRecipes, type Shadowed } from './recipes/loader.js';
@@ -33,7 +34,7 @@ export const CONTRACT = 1;
  * What this octopod adds to contract 1, by name: a client checks for the feature it needs,
  * since an older octopod speaks contract 1 too without it. Absent before 0.2.0: none.
  */
-export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity'];
+export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity', 'code'];
 
 export async function version(): Promise<{ version: string; contract: number; features: string[] }> {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -78,7 +79,11 @@ export interface BesideStatus {
   /** Its compose project: `<project>-<variant>`. */
   project: string;
   routes: Route[];
-  services: { service: string; state: string; health?: string }[];
+  services: { service: string; state: string; health?: string; code?: CodeState[] }[];
+  /** Its labels: the project's, with the variant's over them. */
+  labels?: Record<string, string>;
+  /** The branch its code is expected on: the variant's, or the project's. */
+  branch?: string;
 }
 
 export interface Route {
@@ -105,6 +110,10 @@ export interface Project {
   /** Its group and tags, from its octopod.yaml. */
   group?: string;
   tags?: string[];
+  /** Its free labels (`labels:`), also Docker labels on its containers. */
+  labels?: Record<string, string>;
+  /** The branch its mounted code is expected on (`branch:`). */
+  branch?: string;
   /** The services group N shares (`<N>-shared`): not a project, shown in the projects that use them. */
   sharedOf?: string;
 }
@@ -199,7 +208,7 @@ export interface ProjectStatus extends Project {
   /** The project's other instances up, when this is the first. */
   instances?: number[];
   /** `programs`: a supervised service's, as its supervisor reports them, when it runs. */
-  services: ({ service: string; state: string; health?: string; programs?: { program: string; state: string; detail: string }[] } & KnownService)[];
+  services: ({ service: string; state: string; health?: string; programs?: { program: string; state: string; detail: string }[]; code?: CodeState[] } & KnownService)[];
   /** The group's servers the project uses, each in the state the group's stack has it. */
   shared?: SharedService[];
   /** The variant it runs (`up --variant`), and those it declares. */
@@ -290,6 +299,8 @@ export interface OctopodOptions {
   socket?: string;
   /** The API on 127.0.0.1 with a token instead of a socket: Windows, which has none. */
   tcp?: boolean;
+  /** Reads the git state of the code the containers mount; tests give their own. */
+  code?: CodeReader;
 }
 
 /**
@@ -481,6 +492,7 @@ export class Octopod {
   readonly stateDir: string;
   readonly instance: string;
   private readonly docker: Docker;
+  private readonly code: CodeReader;
   private readonly ports: number[];
   readonly socket: string;
   readonly tcp: boolean;
@@ -495,6 +507,7 @@ export class Octopod {
     this.stateDir = options.stateDir ?? defaultStateDir();
     this.instance = options.instance ?? process.env.OCTOPOD_INSTANCE ?? 'octopod';
     this.docker = options.docker ?? cliDocker();
+    this.code = options.code ?? new CodeReader();
     this.ports = options.ports ?? envPorts() ?? [PREFERRED_PORT, FALLBACK_PORT];
     this.access = new ConsoleAccess(this.path('console-access.json'));
   }
@@ -1016,6 +1029,8 @@ export class Octopod {
       root: declaration.root,
       ...(declaration.group ? { group: declaration.group } : {}),
       ...(declaration.tags ? { tags: declaration.tags } : {}),
+      ...(declaration.labels ? { labels: declaration.labels } : {}),
+      ...(declaration.branch ? { branch: declaration.branch } : {}),
       ...(declaration.group && this.isSharedStack(declaration) ? { sharedOf: declaration.group } : {}),
       compose: declaration.compose,
       routes: await this.routes(declaration),
@@ -1386,11 +1401,13 @@ export class Octopod {
       const running = new Map((await this.composeContainers(copy.project, true)).map((c) => [c.service, c.id]));
       const rows = await this.docker.run([...this.composeArgs(copy, false), 'ps', '--all', '--format', 'json']).catch(() => '');
       const parsed = rows.trim().startsWith('[') ? (JSON.parse(rows) as Record<string, string>[]) : rows.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, string>);
+      const code = await this.codeOf(copy.project);
       const services = copy.beside!.services.map((s) => {
         const r = parsed.find((x) => x.Service === s);
-        return { service: s, state: r?.State ?? (running.has(s) ? 'created' : 'down'), ...(r?.Health ? { health: r.Health } : {}) };
+        return { service: s, state: r?.State ?? (running.has(s) ? 'created' : 'down'), ...(r?.Health ? { health: r.Health } : {}), ...(code.has(s) ? { code: code.get(s) } : {}) };
       });
-      beside.push({ variant, project: copy.project, routes: await this.routes(copy), services });
+      warnings.push(...this.codeSignals(code, copy.branch).map((w) => `variant ${variant}: ${w}`));
+      beside.push({ variant, project: copy.project, routes: await this.routes(copy), services, ...(copy.labels ? { labels: copy.labels } : {}), ...(copy.branch ? { branch: copy.branch } : {}) });
     }
     return { beside, warnings };
   }
@@ -1867,6 +1884,8 @@ export class Octopod {
       ),
       ...failing,
     ];
+    const code = await this.codeOf(declaration.project);
+    warnings.push(...this.codeSignals(code, declaration.branch));
     const others = instance === 1 ? await this.instances(name) : [];
     const besides = instance === 1 ? await this.besideStates(name) : { beside: [], warnings: [] };
     warnings.push(...besides.warnings);
@@ -1878,7 +1897,7 @@ export class Octopod {
       services: rows
         .map((r) => {
           const own = programs.filter((p) => p.service === r.Service).map(({ program, state, detail }) => ({ program, state, detail }));
-          return { service: r.Service, state: r.State, ...(r.Health ? { health: r.Health } : {}), ...(supervisors.has(r.Service) ? { programs: own } : {}) };
+          return { service: r.Service, state: r.State, ...(r.Health ? { health: r.Health } : {}), ...(supervisors.has(r.Service) ? { programs: own } : {}), ...(code.has(r.Service) ? { code: code.get(r.Service) } : {}) };
         })
         .concat(tools)
         .map((s) => ({ ...s, ...known.get(s.service) })),
@@ -1888,6 +1907,42 @@ export class Octopod {
       ...(besides.beside.length > 0 ? { beside: besides.beside } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  /**
+   * The code each service of a compose project serves: the git work trees of the folders its
+   * containers bind-mount, read now. Folders git ignores (data, caches, homes) are not code.
+   */
+  private async codeOf(project: string): Promise<Map<string, CodeState[]>> {
+    const out = new Map<string, CodeState[]>();
+    const containers = await this.composeContainers(project, true);
+    if (containers.length === 0) return out;
+    const lines = await this.docker.run(['inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}\t{{json .Mounts}}', ...containers.map((c) => c.id)]).catch(() => '');
+    for (const line of lines.split('\n').filter(Boolean)) {
+      const [service = '', json = '[]'] = line.split('\t');
+      let mounts: { Type?: string; Source?: string }[] = [];
+      try {
+        mounts = JSON.parse(json) as typeof mounts;
+      } catch {
+        continue;
+      }
+      const tops = new Set<string>();
+      for (const m of mounts) {
+        if (m.Type !== 'bind' || !m.Source || !m.Source.startsWith('/')) continue;
+        const top = await this.code.top(m.Source);
+        if (top) tops.add(top);
+      }
+      const states = (await Promise.all([...tops].sort().map((t) => this.code.state(t)))).filter((c): c is CodeState => c !== undefined);
+      if (states.length > 0) out.set(service, states);
+    }
+    return out;
+  }
+
+  /** The warnings of the code the services serve, each work tree once. */
+  private codeSignals(code: Map<string, CodeState[]>, expected?: string): string[] {
+    const seen = new Map<string, { code: CodeState; services: string[] }>();
+    for (const [service, states] of code) for (const c of states) seen.set(c.path, { code: c, services: [...(seen.get(c.path)?.services ?? []), service] });
+    return [...seen.values()].flatMap(({ code: c, services }) => codeWarnings(c, expected).map((w) => `${services.sort().join(', ')}: ${w}`));
   }
 
   /** A variant chosen at `up` that the declaration no longer has: the project runs as declared. */

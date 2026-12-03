@@ -366,6 +366,13 @@ a.deco:hover { background: var(--code); text-decoration: none; }
 .app-row .app-name { font-weight: 600; }
 .app-row a.mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .card > .stack { margin: 8px 0; }
+/* An app with the code it serves under it. */
+.app { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.code-row { display: flex; align-items: center; gap: 5px; margin-left: 28px; font-size: 0.85em; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+td .code-row { margin-left: 0; }
+.code-row.warn { color: var(--warn); }
+.code-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--site); }
+.tag.label { font-style: italic; }
 /* A site: a globe in its colour, the project's then each variant's. */
 .site { display: inline-block; flex-shrink: 0; width: 16px; height: 16px; background: var(--site); vertical-align: middle;
   -webkit-mask: var(--globe) center / contain no-repeat; mask: var(--globe) center / contain no-repeat; }

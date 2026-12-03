@@ -411,7 +411,10 @@ function stackParts(p) {
       route: routes.find((r) => r.service === a.service),
       // The same app run beside the project by a variant: its own address.
       beside: (p.beside || []).flatMap((b) =>
-        b.routes.filter((r) => r.service === a.service).map((r) => ({ variant: b.variant, url: r.url, state: (b.services.find((c) => c.service === a.service) || {}).state || 'not created' })),
+        b.routes.filter((r) => r.service === a.service).map((r) => {
+          const copy = b.services.find((c) => c.service === a.service) || {};
+          return { variant: b.variant, url: r.url, state: copy.state || 'not created', code: copy.code || [], branch: b.branch };
+        }),
       ),
       own: services.filter((s) => (a.uses || []).includes(s.service) && mine(s)),
     })),
@@ -428,10 +431,41 @@ function siteLink(url, n, title, running) {
   return el('a', { href: url, target: '_blank', rel: 'noreferrer', class: `site site-${n % 4}${running ? '' : ' off'}`, title: `${title}\n${url}`, 'aria-label': title });
 }
 
-/** An app's line: its icon, its name (a link when given), its sites, its own services. */
-function appRow(part, icon, name, href) {
-  const { app, route, own, beside = [] } = part;
+/** What is wrong with the code a service serves: changes not committed, behind, another branch. */
+function codeTrouble(c, expected) {
+  return [expected && c.branch !== expected ? `not on ${expected}` : '', c.behind ? `${c.behind} behind ${c.upstream}` : '', c.dirty ? 'uncommitted changes' : ''].filter(Boolean);
+}
+
+/**
+ * The code a service serves, on one line: `admi-legacy @ main · 6415543`, yellow with what is
+ * wrong with it; its folder in its title. `n`: the colour of the site it serves.
+ */
+function codeView(c, expected, n) {
+  const trouble = codeTrouble(c, expected);
+  const title = [c.path, c.upstream ? `upstream ${c.upstream}: ${c.ahead || 0} ahead, ${c.behind || 0} behind (as of the last fetch)` : 'no upstream', ...trouble].join('\n');
   return el(
+    'div',
+    { class: `code-row${trouble.length ? ' warn' : ''}`, title },
+    n === undefined ? null : el('span', { class: `code-dot site-${n % 4}` }),
+    el('span', { class: 'mono' }, `${c.repo || c.path.split('/').pop()} @ ${c.branch || 'detached'} · ${c.commit.slice(0, 7)}`),
+    trouble.length ? el('span', {}, ` · ${trouble.join(', ')}`) : null,
+  );
+}
+
+/** A project's free labels (`labels:`), each a tag `key: value`; a variant's named. */
+function labelTags(labels, variant) {
+  return Object.entries(labels || {}).map(([k, v]) => el('span', { class: 'tag label', title: `label ${k}${variant ? ` of variant ${variant}` : ''}` }, `${variant ? `${variant} · ` : ''}${k.split('.').pop()}: ${v}`));
+}
+
+/** An app's line: its icon, its name (a link when given), its sites, its own services; then the code each site serves. */
+function appRow(part, icon, name, href, expected) {
+  const { app, route, own, beside = [] } = part;
+  const several = beside.some((b) => b.code.length);
+  const code = [
+    ...(app.code || []).map((c) => codeView(c, expected, several ? 0 : undefined)),
+    ...beside.flatMap((b, i) => b.code.map((c) => codeView(c, b.branch, i + 1))),
+  ];
+  const row = el(
     'div',
     { class: 'app-row' },
     app.recipe ? icon(app) : el('span', { class: `dot ${serviceTone(app)}` }),
@@ -440,6 +474,7 @@ function appRow(part, icon, name, href) {
     beside.map((b, i) => siteLink(b.url, i + 1, `variant ${b.variant} (${b.state})`, b.state === 'running')),
     own.map(icon),
   );
+  return code.length ? el('div', { class: 'app' }, row, code) : row;
 }
 
 /** The badges line: services of no app, then the group's servers, after the group's name. */
@@ -461,7 +496,7 @@ function stackView(p, project, withShared = true) {
   const parts = stackParts(p);
   const icon = (s) => decoration(s, project, parts.admins.get(s), s.server ? group : '');
   const badges = badgesRow(parts.loose.map(icon), withShared ? parts.shared.map(icon) : [], group);
-  const rows = parts.apps.map((part) => appRow(part, icon, part.app.service));
+  const rows = parts.apps.map((part) => appRow(part, icon, part.app.service, undefined, p.branch));
   if (!badges && rows.length === 0) return null;
   return el('div', { class: 'stack' }, badges, rows);
 }
@@ -545,6 +580,7 @@ function servicesTable(p, base, instance) {
           (s.programs || []).length
             ? el('ul', { class: 'programs' }, s.programs.map((g) => el('li', { title: g.detail }, el('span', { class: `dot ${programTone(g)}` }), el('span', { class: 'mono' }, g.program), ` ${g.state.toLowerCase()}`)))
             : null,
+          (s.code || []).map((c) => codeView(c, p.branch)),
         ),
         el(
           'td',
@@ -767,6 +803,7 @@ function card(p, base, nested = false, inGroup = false) {
       el('h2', {}, nested || inGroup ? el('a', { href: pageOf(base, instance) }, p.name) : p.name, nested ? el('span', { class: 'muted' }, ` (instance ${instance})`) : null),
       el('span', { class: `pill ${tone}` }, label),
       nested ? null : (p.tags || []).map((t) => el('span', { class: 'tag' }, `#${t}`)),
+      nested ? null : labelTags(p.labels),
       // The variant it runs (`octopod up --variant`): chosen on the command line, shown here.
       p.variant ? el('span', { class: 'tag', title: ((p.variants || []).find((v) => v.name === p.variant) || {}).summary || 'octopod up --variant -: back to the declaration' }, `variant ${p.variant}`) : null,
       // The variants beside it (a url): each a tag that leads to its address.
@@ -777,6 +814,8 @@ function card(p, base, nested = false, inGroup = false) {
           `beside ${b.variant}`,
         ),
       ),
+      // A variant's own labels: those it adds to the project's, or changes.
+      (p.beside || []).map((b) => labelTags(Object.fromEntries(Object.entries(b.labels || {}).filter(([k, v]) => (p.labels || {})[k] !== v)), b.variant)),
       el('span', { class: 'spacer' }),
       el('button', { type: 'button', onclick: () => openLogs({ project: base, instance, service: '' }) }, 'All logs'),
       state.busy.has(key) ? actButton(base, instance, 'up') : [actButton(base, instance, 'up'), actButton(base, instance, 'down')],
@@ -850,7 +889,7 @@ function tile(p) {
     failure(p.name, 1),
     p.problem ? el('p', { class: 'problem' }, p.problem) : el('p', { class: 'tile-facts muted' }, facts, warnings ? el('span', { class: 'dot warn tile-alert' }) : null),
     p.problem ? null : stackView(p, p.name),
-    (p.tags || []).length ? el('div', { class: 'tile-tags' }, p.tags.map((t) => el('span', { class: 'tag' }, `#${t}`))) : null,
+    (p.tags || []).length || Object.keys(p.labels || {}).length ? el('div', { class: 'tile-tags' }, (p.tags || []).map((t) => el('span', { class: 'tag' }, `#${t}`)), labelTags(p.labels)) : null,
   );
 }
 
@@ -889,7 +928,7 @@ function groupStack(group, members) {
     }
     parts.apps.forEach((part, i) => {
       const name = parts.apps.length > 1 ? `${p.name} · ${part.app.service}` : p.name;
-      rows.push(appRow(i === 0 ? { ...part, own: [...part.own, ...parts.loose] } : part, icon, name, pageOf(p.name)));
+      rows.push(appRow(i === 0 ? { ...part, own: [...part.own, ...parts.loose] } : part, icon, name, pageOf(p.name), p.branch));
     });
   }
   const all = [...servers.values()];

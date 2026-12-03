@@ -119,9 +119,17 @@ describe.skipIf(!dockerAvailable())('two projects behind one edge (real docker)'
     // No port: whoami's image says EXPOSE 80, and octopod has to find it. Its name comes
     // from a declared env file — and a variable of octopod's own shell must not reach it.
     const beta = await project(base, 'beta');
-    await writeFile(join(beta, 'docker-compose.yml'), 'services:\n  web:\n    image: traefik/whoami:v1.10\n    environment:\n      WHOAMI_NAME: "${BETA_NAME:-unset}-${OCTOPOD_LEAK:-clean}"\n');
+    await writeFile(join(beta, 'docker-compose.yml'), 'services:\n  web:\n    image: traefik/whoami:v1.10\n    environment:\n      WHOAMI_NAME: "${BETA_NAME:-unset}-${OCTOPOD_LEAK:-clean}"\n    volumes:\n      - ./code:/code:ro\n');
     await writeFile(join(beta, 'compose.env'), 'BETA_NAME=from-env-file\n');
-    await writeFile(join(beta, 'octopod.yaml'), 'project: beta\nenv_file: compose.env\nexpose:\n  - service: web\n');
+    await writeFile(join(beta, 'octopod.yaml'), 'project: beta\nenv_file: compose.env\nlabels:\n  org.example.role: shop\nbranch: main\nexpose:\n  - service: web\n');
+    // The code it mounts: a git work tree on another branch than the declared one.
+    const code = join(beta, 'code');
+    await mkdir(code);
+    await writeFile(join(code, 'index.php'), '<?php\n');
+    const git = (...args: string[]): void => void execFileSync('git', ['-C', code, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'ignore' });
+    git('init', '-b', 'work');
+    git('add', '.');
+    git('commit', '-m', 'first');
     process.env.OCTOPOD_LEAK = 'leaked';
     await octopod.register(beta);
     await octopod.up('alpha');
@@ -154,6 +162,16 @@ describe.skipIf(!dockerAvailable())('two projects behind one edge (real docker)'
     const host = (body: string): string | undefined => /Hostname: (\S+)/.exec(body)?.[1];
     expect(host(alpha.body)).toBeDefined();
     expect(host(alpha.body)).not.toBe(host(beta.body));
+  });
+
+  it('puts the declared labels on the containers, and says which code they serve', async () => {
+    const id = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=beta').trim();
+    expect(docker('inspect', '--format', '{{index .Config.Labels "org.example.role"}}', id).trim()).toBe('shop');
+    const status = await octopod.status('beta');
+    expect(status.labels).toEqual({ 'org.example.role': 'shop' });
+    const code = status.services.find((s) => s.service === 'web')?.code;
+    expect(code).toEqual([expect.objectContaining({ branch: 'work', dirty: false })]);
+    expect(status.warnings?.some((w) => w.includes('on work, not main'))).toBe(true);
   });
 
   it('applies the project\'s own compose override', async () => {

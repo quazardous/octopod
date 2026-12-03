@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run, and when one last ran, read in two Docker calls for every project together. The
   feature is named `activity` in `/v1/version`.
 
+- `labels:` in `octopod.yaml`, on the project and on a variant: free labels put on every
+  container of the project as Docker labels, shown by the console (as tags) and `status`.
+- The code each service serves, read when its status is asked: for each folder its
+  containers mount that is in a git work tree, the repository, branch, commit, uncommitted
+  changes and how far behind its upstream it is. The console shows it under each app, one
+  line per site (the project's, then each variant beside it); a tree with uncommitted
+  changes, behind its upstream, or on another branch than the declared `branch:` is yellow
+  and a warning. octopod never fetches. The feature is named `code` in `/v1/version`.
+
 ### Changed
 
 - The GNOME extension's menu lists the projects that run, that ran in the last 7 days, or

@@ -33,6 +33,22 @@ export interface ProgramSpec {
 /** A service's folders that may be lost, beside its recipe's: `{ media: /app/media }` (see the recipe's `caches`, `temp`). */
 const Folders = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,30}$/, 'a name: a-z, 0-9 and -'), z.string().regex(/^\/[A-Za-z0-9._/-]*$/, 'an absolute path in the container'));
 
+/**
+ * Free labels (`org.admi.role: boutique`): put on the project's containers as Docker labels,
+ * shown by the console and status. octopod's, Traefik's and Docker's own keys are theirs.
+ */
+const Labels = z.record(z.string(), z.string().max(200)).superRefine((labels, ctx) => {
+  const keys = Object.keys(labels);
+  if (keys.length > 32) ctx.addIssue({ code: 'custom', message: 'at most 32 labels' });
+  for (const key of keys) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,127}$/.test(key)) ctx.addIssue({ code: 'custom', path: [key], message: 'a label key: a-z, 0-9, . _ and -' });
+    else if (/^(octopod|traefik|com\.docker)\./.test(key)) ctx.addIssue({ code: 'custom', path: [key], message: 'octopod., traefik. and com.docker. keys are taken' });
+  }
+});
+
+/** The branch the mounted code is expected on: another one is a warning. */
+const Branch = z.string().regex(/^[A-Za-z0-9._][A-Za-z0-9._\/-]{0,199}$/, 'a branch name');
+
 /** A variant's name: `php71`. */
 const VARIANT_RE = /^[a-z][a-z0-9-]{0,30}$/;
 
@@ -50,6 +66,9 @@ const Variant = z
      */
     url: z.string().regex(LABEL_RE, 'a DNS label: a-z, 0-9 and -').optional(),
     workspace: z.string().min(1).max(400).optional(),
+    /** Labels added to the project's, or changing them, on its containers. */
+    labels: Labels.optional(),
+    branch: Branch.optional(),
     /** Compose files added after the project's own. */
     compose: z.array(z.string().min(1).max(200)).max(16).optional(),
     services: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
@@ -92,6 +111,8 @@ export const DeclarationSchema = z
     // At most 57: its domain is the label group-<group>.
     group: z.string().regex(LABEL_RE, 'must be a DNS label: a-z, 0-9 and -').max(57).optional(),
     tags: z.array(z.string().regex(LABEL_RE, 'must be a DNS label: a-z, 0-9 and -, at most 63')).max(16).optional(),
+    labels: Labels.optional(),
+    branch: Branch.optional(),
     variants: z.record(z.string().regex(VARIANT_RE, 'a variant: a-z, 0-9 and -, at most 31'), Variant).optional(),
   })
   .strict();
@@ -144,6 +165,10 @@ export interface Declaration {
   /** Compose profiles the recipes put services in: activated, or those services would not start. */
   profiles?: string[];
   expose: Exposure[];
+  /** Its free labels, a variant's over the project's: Docker labels on its containers. */
+  labels?: Record<string, string>;
+  /** The branch its mounted code is expected on. */
+  branch?: string;
   /** The variant it was loaded with (`up --variant`), and the variants it declares. */
   variant?: string;
   variants?: VariantInfo[];
@@ -168,6 +193,8 @@ function overlay(data: z.infer<typeof DeclarationSchema>, name: string, file: st
   const merged = DeclarationSchema.safeParse({
     ...data,
     ...(variant.workspace ? { workspace: variant.workspace } : {}),
+    ...(variant.labels ? { labels: { ...data.labels, ...variant.labels } } : {}),
+    ...(variant.branch ? { branch: variant.branch } : {}),
     ...(Object.keys(services).length > 0 ? { services } : {}),
   });
   if (!merged.success) throw new DeclarationError(`${file}: variant ${name}: ${merged.error.issues.map(said).join('; ')}`);
@@ -298,6 +325,8 @@ export async function loadDeclaration(root: string, variant?: string): Promise<D
     ...(parsed.data.group ? { group: parsed.data.group } : {}),
     ...(parsed.data.shared !== undefined ? { shared: parsed.data.shared } : {}),
     ...(parsed.data.tags?.length ? { tags: [...new Set(parsed.data.tags)] } : {}),
+    ...(parsed.data.labels && Object.keys(parsed.data.labels).length > 0 ? { labels: parsed.data.labels } : {}),
+    ...(parsed.data.branch ? { branch: parsed.data.branch } : {}),
     ...(variant ? { variant } : {}),
     ...(declared.variants ? { variants: Object.entries(declared.variants).map(([name, v]) => ({ name, ...(v.summary ? { summary: v.summary } : {}), ...(v.url ? { url: v.url } : {}), ...(v.services ? { services: Object.keys(v.services) } : {}), ...(v['on-switch'] ? { onSwitch: v['on-switch'] } : {}) })) } : {}),
   };

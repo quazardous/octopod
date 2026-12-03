@@ -137,6 +137,21 @@ describe('loadDeclaration', () => {
     await expect(loadDeclaration(root)).rejects.toThrow(/reach/);
   });
 
+  it('takes free labels and the expected branch, a variant\'s over the project\'s; octopod\'s keys stay its own', async () => {
+    await writeFile(
+      join(root, 'octopod.yaml'),
+      ['expose:', '  - service: web', 'labels:', '  org.admi.repo: admi-legacy', '  org.admi.role: shop', 'branch: main', 'variants:', '  next:', '    labels:', '      org.admi.role: preprod', '    branch: php7'].join('\n') + '\n',
+    );
+    const plain = await loadDeclaration(root);
+    expect(plain.labels).toEqual({ 'org.admi.repo': 'admi-legacy', 'org.admi.role': 'shop' });
+    expect(plain.branch).toBe('main');
+    const next = await loadDeclaration(root, 'next');
+    expect(next.labels).toEqual({ 'org.admi.repo': 'admi-legacy', 'org.admi.role': 'preprod' });
+    expect(next.branch).toBe('php7');
+    await writeFile(join(root, 'octopod.yaml'), 'expose:\n  - service: web\nlabels:\n  traefik.enable: "false"\n');
+    await expect(loadDeclaration(root)).rejects.toThrow(/keys are taken/);
+  });
+
   it('lays a variant over the declaration only when asked: its workspace, its compose files, its services merged key by key', async () => {
     await mkdir(join(root, 'next'));
     await writeFile(

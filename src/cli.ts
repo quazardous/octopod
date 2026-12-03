@@ -39,11 +39,18 @@ import { listen } from './api.js';
 import { setup, uninstall } from './setup.js';
 import { recipesOf, type ShareList } from './sharing.js';
 import { fingerprint, RESTART_EXIT, selfWatch, supervised } from './fingerprint.js';
+import type { CodeState } from './code.js';
 import { Octopod, version, type EdgeStatus, type Project, type ProjectStatus } from './octopod.js';
 
 function flag(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
+}
+
+/** The code a service serves, on one line: `admi-legacy @ main 6415543, changed, 3 behind ← /path`. */
+function codeLine(c: CodeState): string {
+  const facts = [c.dirty ? 'changed' : 'clean', c.behind ? `${c.behind} behind ${c.upstream}` : ''].filter(Boolean).join(', ');
+  return `${c.repo ?? 'code'} @ ${c.branch ?? 'detached'} ${c.commit} (${facts}) ← ${c.path}`;
 }
 
 function print(value: unknown, json: boolean): void {
@@ -58,10 +65,12 @@ function print(value: unknown, json: boolean): void {
     const labels = [p.group ? `[${p.group}]` : '', ...(p.tags ?? []).map((t) => `#${t}`)].filter(Boolean).join(' ');
     console.log(`${p.name}  ${p.root}${labels ? `  ${labels}` : ''}`);
     if (p.problem) console.log(`  ! ${p.problem}`);
+    for (const [k, v] of Object.entries(p.labels ?? {})) console.log(`  ${k}: ${v}`);
     for (const r of p.routes) console.log(`  ${r.service} → ${r.url}`);
     for (const s of (p as ProjectStatus).services ?? []) {
       console.log(`  [${s.state}${s.health ? `, ${s.health}` : ''}] ${s.service}`);
       for (const g of s.programs ?? []) console.log(`      ${g.program}: ${g.state.toLowerCase()}`);
+      for (const c of s.code ?? []) console.log(`      ${codeLine(c)}`);
     }
     for (const s of (p as ProjectStatus).shared ?? []) {
       const where = [...new Set([s.url, s.link].filter(Boolean))].join(', ');
@@ -72,7 +81,11 @@ function print(value: unknown, json: boolean): void {
     for (const b of status.beside ?? []) {
       console.log(`  beside: variant ${b.variant} (${b.project}) — octopod down --variant ${b.variant} stops it`);
       for (const r of b.routes) console.log(`    ${r.service} → ${r.url}`);
-      for (const s of b.services) console.log(`    [${s.state}${s.health ? `, ${s.health}` : ''}] ${s.service}`);
+      for (const [k, v] of Object.entries(b.labels ?? {})) if (p.labels?.[k] !== v) console.log(`    ${k}: ${v}`);
+      for (const s of b.services) {
+        console.log(`    [${s.state}${s.health ? `, ${s.health}` : ''}] ${s.service}`);
+        for (const c of s.code ?? []) console.log(`        ${codeLine(c)}`);
+      }
     }
     for (const w of status.warnings ?? []) console.log(`  ! ${w}`);
   }
