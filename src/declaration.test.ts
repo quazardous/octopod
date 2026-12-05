@@ -217,4 +217,12 @@ describe('loadDeclaration', () => {
     await writeFile(join(root, 'octopod.yaml'), 'project: Not_OK\nexpose:\n  - {service: web, port: 1}\n');
     await expect(loadDeclaration(root)).rejects.toThrow(/DNS label/);
   });
+
+  it('keeps a group\'s data in the project only when it has a group', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'octopod-decl-'));
+    await writeFile(join(root, 'octopod.yaml'), 'project: host\ngroup_data: true\n');
+    await expect(loadDeclaration(root)).rejects.toThrow(/group_data: needs a group/);
+    await writeFile(join(root, 'octopod.yaml'), 'project: host\ngroup: g\ngroup_data: true\nservices:\n  app: { recipe: node-app }\n');
+    expect((await loadDeclaration(root)).groupData).toBe(true);
+  });
 });

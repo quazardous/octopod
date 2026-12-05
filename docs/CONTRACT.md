@@ -14,6 +14,7 @@ compose:                   # default: the first of compose.yaml / compose.yml / 
   - docker-compose.yml
 env_file: compose.env      # optional: variables for the compose files, inside the project; compose's own .env otherwise
 group: m2m                 # optional: a DNS label, to find the project among the others
+group_data: true           # optional: the group's shared services keep their data in this project's .octopod/group/
 tags: [php, legacy]        # optional: DNS labels, up to 16
 labels:                    # optional: free labels, up to 32, on every container of the project
   org.admi.role: shop
@@ -363,7 +364,13 @@ workspace: .               # the folder a recipe's workspace mounts; the project
 
   octopod runs a group's shared servers as a project of their own, `<group>-shared`, made in
   its state directory (`<state>/groups/<group>/`, data included: it belongs to no one
-  project), brought up before the first project that uses them and down after the last
+  project) — or, when a registered project of the group says `group_data: true`, in that
+  project's `.octopod/group/`, so the data travels with the project (one project of the
+  group may say it; two are refused). When the place changes, the next `up` of a member
+  stops the group and moves its folder there; it refuses when both places hold data, and
+  across disks it says the `mv` to run. A group that starts empty while the project already
+  has a password for a shared service is a warning: its data is likely on another machine.
+  It is brought up before the first project that uses them and down after the last
   one. There is one server per recipe and way of asking: its recipe and version
   (`mariadb-11-4`, `mariadb-10-11`) and, when other params differ from the recipe's
   defaults, a digest of them; so projects on two versions never meet. Each project has its
@@ -502,7 +509,7 @@ first time, kept after), and answers only a request that carries that token in t
 | GET | `/v1/recipes/:id/icon?project=` | | the recipe's icon, an SVG served as an image (`sandbox` policy: no script runs from it); a plain one for a recipe without |
 | GET | `/v1/projects/:name/secrets?instance=` | | `{ values: string[] }` — the secrets octopod generated for the project's recipes, every running instance's unless one is named: for a client to mask them. Refused (403) through the console's relay |
 | GET | `/v1/recipes?root=` | | `{ recipes: {id,title,summary,dir,digest}[], shadowed: {id,dir,by}[] }` |
-| POST | `/v1/plan` | `{ root, instance?, variant? }` | `{ project, text, services, compose }` — writes nothing |
+| POST | `/v1/plan` | `{ root, instance?, variant? }` | `{ project, group?, text, services, compose }` — writes nothing; `group`, when the project shares services: `GroupPlace` `{ name, stack, dir, data, secrets, host? }`, where its group keeps them (`host`: the project that says `group_data`) |
 | DELETE | `/v1/projects/:name` | | `{}` (brought down first) |
 | POST | `/v1/projects/:name/unregister` | | `{}` — the same, as a POST: the console's relay passes no DELETE |
 | GET | `/` · `/console.js` · `/console.css` | | the console's page and files |
@@ -510,7 +517,7 @@ first time, kept after), and answers only a request that carries that token in t
 | DELETE | `/v1/console/sessions` | | `{ closed }` — every browser signed out, every waiting code void. Socket only |
 | POST | `/v1/console/enroll` | `{ code }` | `{}` and the session's cookie (`octopod_console`, `HttpOnly`, `SameSite=Strict`, 30 days); `403` for a wrong or expired code. Through the relay only |
 | POST | `/v1/console/signout` | | `{}`, the session closed and its cookie removed. Through the relay only |
-| GET | `/v1/disk` · `/v1/projects/:name/disk?instance=` | | `{ projects: DiskUse[], buildCache? }` — bytes: `DiskUse` is `{ name, data, home, cache, temp, images, leftovers }`, the leftovers being the nameless images its rebuilds left. A project's: every instance together, or the one named, then with `services: ServiceDisk[]`, each service's `{ service, image, data, temp, code }` (its image; its volumes and kept home; its caches and temporary folders; the project's folders it mounts, `.octopod/` apart). `buildCache`, the machine's, with every project's only |
+| GET | `/v1/disk` · `/v1/projects/:name/disk?instance=` | | `{ projects: DiskUse[], buildCache? }` — bytes: `DiskUse` is `{ name, root, group?, data, home, cache, temp, images, leftovers }` (`group`: the `GroupPlace` of the group whose services it shares, its data not counted here), the leftovers being the nameless images its rebuilds left. A project's: every instance together, or the one named, then with `services: ServiceDisk[]`, each service's `{ service, image, data, temp, code }` (its image; its volumes and kept home; its caches and temporary folders; the project's folders it mounts, `.octopod/` apart). `buildCache`, the machine's, with every project's only |
 | POST | `/v1/projects/:name/prune` | `{ service?, instance? }` | `Pruned`: `{ freed, emptied, images }` — every instance's, or the one named: the caches and temporary folders emptied (the folders kept), a service with temporary folders restarted, the project's nameless images removed. Never the data. The console's relay lets it through, as up and down |
 | POST | `/v1/build-cache/prune` | | `{ freed }` — the machine's build cache, every project's |
 | POST | `/v1/projects/:name/destroy` | `{ service?, keepSecrets?, confirm? }` | `{ done, removed: [{ what, path?, bytes? }], freed }`. Without `confirm: true`, what it would remove, nothing done. With it: the project down (every instance, its volumes and images), its `.octopod/data`, `home`, `cache`, `temp` removed (one service's folders only, with `service`), its secrets too unless `keepSecrets`; a tenant of the group's server gets its database reset, the server stays. Through the console's relay, `confirm` needs `project`, the name typed (403 otherwise) |
@@ -632,6 +639,8 @@ and refuses to run below the version it needs. What it may rely on, from 0.1.0:
   - `code` (0.14.0): `labels:` and `branch:` in `octopod.yaml`, `labels` and `branch` on a
     project, `code` on its services in a status.
   - `activity` (0.14.0): `activity` on each project of `GET /v1/projects` (`list --json`).
+  - `group-data` (0.15.0): `group_data:` in `octopod.yaml`; `group` in a plan, `root` and
+    `group` on each project of `disk`.
 - **The CLI, with `--json`**: `version`, `register <dir>`, `plan <dir>`, `recipes`,
   `up <project>`, `status <project>`, `restart <project> --service <s>`,
   `exec <project> <service> --timeout <ms> -- <argv…>` (its answer's `mode` included),

@@ -1636,4 +1636,29 @@ describe.skipIf(!dockerAvailable())("a group's shared database (real docker)", {
     await octopod.down('gb');
     expect(await running()).toBe(false);
   });
+
+  it("moves the group's data into the project that says group_data, and back when it stops saying it", async () => {
+    const state = join(base, 'state', 'groups', 'gtest');
+    const kept = join(base, 'ga', '.octopod', 'group');
+    const yaml = (extra: string) => `project: ga\ngroup: gtest\n${extra}services:\n  app: { recipe: node-app }\n  db: { recipe: mariadb, shared: true }\n`;
+    // The group made where it is by default, with data.
+    await octopod.up('gb');
+    await stat(join(state, '.octopod', 'data', 'mariadb-11-4-data'));
+    await writeFile(join(base, 'ga', 'octopod.yaml'), yaml('group_data: true\n'));
+    const plan = await octopod.plan(join(base, 'gb'));
+    expect(plan.group).toMatchObject({ name: 'gtest', stack: 'gtest-shared', dir: kept, data: join(kept, '.octopod', 'data'), host: 'ga' });
+    const up = await octopod.up('gb');
+    expect(up.warnings).toContain(`group gtest's files moved from ${state} to ${kept}`);
+    await stat(join(kept, '.octopod', 'data', 'mariadb-11-4-data'));
+    await expect(stat(state)).rejects.toThrow();
+    // Same data, same passwords: the tenant still gets in.
+    const own = await asTenant('gb', await secret('gb'), 'gb');
+    expect(own.ok, own.output).toBe(true);
+    expect((await octopod.disk('gb')).projects[0]).toMatchObject({ root: join(base, 'gb'), group: { host: 'ga', data: join(kept, '.octopod', 'data') } });
+    await writeFile(join(base, 'ga', 'octopod.yaml'), yaml(''));
+    expect((await octopod.up('gb')).warnings).toContain(`group gtest's files moved from ${kept} to ${state}`);
+    await stat(join(state, '.octopod', 'data', 'mariadb-11-4-data'));
+    expect((await asTenant('gb', await secret('gb'), 'gb')).ok).toBe(true);
+    await octopod.down('gb');
+  });
 });

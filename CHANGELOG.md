@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `group_data: true` in a project's `octopod.yaml`: its group's shared services keep their
+  files, data included, in that project's `.octopod/group/` instead of octopod's state
+  directory, so they travel with the project. The next `up` moves an existing group's
+  folder there (and back when the project stops saying it); it refuses when both places
+  hold data. The feature is named `group-data` in `/v1/version`.
+- `plan --json` gives the group a project shares services with, and where it keeps them
+  (`group`: its folder, data, copy of its secrets, and the project that keeps them);
+  `disk --json` gives each project's `root` and the same `group`.
+- A warning at `up` when a group starts empty while the project already has a password for
+  one of its shared services: the group's data is likely on another machine.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added

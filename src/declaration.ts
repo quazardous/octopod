@@ -110,6 +110,8 @@ export const DeclarationSchema = z
     /** To find it among the others: one group (`m2m`), and free tags (`php`, `legacy`). */
     // At most 57: its domain is the label group-<group>.
     group: z.string().regex(LABEL_RE, 'must be a DNS label: a-z, 0-9 and -').max(57).optional(),
+    /** The group's shared services keep their data in this project's `.octopod/group/`: it travels with the project. */
+    group_data: z.literal(true).optional(),
     tags: z.array(z.string().regex(LABEL_RE, 'must be a DNS label: a-z, 0-9 and -, at most 63')).max(16).optional(),
     labels: Labels.optional(),
     branch: Branch.optional(),
@@ -169,6 +171,8 @@ export interface Declaration {
   labels?: Record<string, string>;
   /** The branch its mounted code is expected on. */
   branch?: string;
+  /** Its group's shared services keep their data in its `.octopod/group/`. */
+  groupData?: true;
   /** The variant it was loaded with (`up --variant`), and the variants it declares. */
   variant?: string;
   variants?: VariantInfo[];
@@ -235,6 +239,7 @@ export async function loadDeclaration(root: string, variant?: string): Promise<D
   besideRules(declared, file);
   if (variant) parsed = { ...parsed, data: overlay(declared, variant, file) };
   const project = parsed.data.project ?? slugify(basename(root));
+  if (parsed.data.group_data && !parsed.data.group) throw new DeclarationError(`${file}: group_data: needs a group: the group whose data the project keeps`);
   const reserved = reservedName(project, parsed.data.group);
   if (reserved) throw new DeclarationError(`${file}: ${reserved}`);
 
@@ -323,6 +328,7 @@ export async function loadDeclaration(root: string, variant?: string): Promise<D
     ...(parsed.data.recipes ? { recipeDirs: parsed.data.recipes.map((d) => resolve(root, d)) } : {}),
     ...(parsed.data.workspace ? { workspace: resolve(root, parsed.data.workspace) } : {}),
     ...(parsed.data.group ? { group: parsed.data.group } : {}),
+    ...(parsed.data.group_data ? { groupData: true as const } : {}),
     ...(parsed.data.shared !== undefined ? { shared: parsed.data.shared } : {}),
     ...(parsed.data.tags?.length ? { tags: [...new Set(parsed.data.tags)] } : {}),
     ...(parsed.data.labels && Object.keys(parsed.data.labels).length > 0 ? { labels: parsed.data.labels } : {}),

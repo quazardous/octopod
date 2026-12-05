@@ -28,7 +28,10 @@ services:
 A group's shared servers are a project of their own, `<group>-shared`, shown in the console
 inside the group. They come up with the first project that uses them and go down after the
 last one. Their data is kept in octopod's state directory (`<state>/groups/<group>/`): it
-belongs to no one project. They answer at `<service>.group-<group>.octopod.localhost`
+belongs to no one project. For the data to travel with a project (a copy to another
+machine, an encrypted folder), one project of the group says `group_data: true`: the group
+then keeps its files in that project's `.octopod/group/`, and the next `up` moves them
+there. `octopod plan --json` and `disk --json` say where a group keeps them. They answer at `<service>.group-<group>.octopod.localhost`
 (`pma.group-shop.octopod.localhost`); the machine's pool, at `<service>.octopod.localhost`.
 
 There is one server per recipe and version: `mariadb-11-4`, `mariadb-10-11`. Projects that

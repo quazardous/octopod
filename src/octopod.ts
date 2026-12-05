@@ -34,7 +34,7 @@ export const CONTRACT = 1;
  * What this octopod adds to contract 1, by name: a client checks for the feature it needs,
  * since an older octopod speaks contract 1 too without it. Absent before 0.2.0: none.
  */
-export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity', 'code'];
+export const FEATURES = ['secrets', 'mcp', 'disk', 'reach', 'variants', 'beside', 'activity', 'code', 'group-data'];
 
 export async function version(): Promise<{ version: string; contract: number; features: string[] }> {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -127,8 +127,28 @@ export interface Activity {
 }
 
 /** What a project takes on disk, in bytes, by what it is: only `data` is never pruned. */
+/** Where a project that says `group_data: true` keeps its group's shared services. */
+const GROUP_DIR = '.octopod/group';
+
+/** Where a group's shared services keep their files. */
+export interface GroupPlace {
+  name: string;
+  /** The stack octopod runs them as: `<group>-shared`. */
+  stack: string;
+  /** Its folder: the stack's declaration, its data, its secrets' copy. */
+  dir: string;
+  data: string;
+  secrets: string;
+  /** The project that keeps them (`group_data: true`); absent: octopod's state directory. */
+  host?: string;
+}
+
 export interface DiskUse {
   name: string;
+  /** Its folder. */
+  root: string;
+  /** The group whose shared services it uses, and where they keep their data (not counted here). */
+  group?: GroupPlace;
   /** `.octopod/data`: databases, uploads. Only `destroy` removes it. */
   data: number;
   /** Its users' homes kept in `.octopod/home`. */
@@ -959,16 +979,20 @@ export class Octopod {
   }
 
   /** What `up` would run for a project folder, registered or not: for an approval. Writes nothing. */
-  async plan(root: string, instance = 1, variant?: string): Promise<{ project: string; text: string; services: RenderedService[]; compose: unknown }> {
+  async plan(root: string, instance = 1, variant?: string): Promise<{ project: string; group?: GroupPlace; text: string; services: RenderedService[]; compose: unknown }> {
     let declaration = await loadDeclaration(root, variant).catch((e: Error) => {
       throw new OctopodError(e.message);
     });
     if (instance > 1) declaration = withInstance(declaration, instance);
     declaration = settleSharing(declaration, await this.shareDefault());
     const { rendered } = await this.render(declaration, false);
+    const group = declaration.shareGroup ? await this.groupPlace(declaration.shareGroup) : undefined;
     return {
       project: declaration.project,
-      text: formatPlan(declaration.project, rendered.services, declaration.workspace ?? declaration.root, projectDomain(declaration.project, declaration.group)),
+      ...(group ? { group } : {}),
+      text:
+        formatPlan(declaration.project, rendered.services, declaration.workspace ?? declaration.root, projectDomain(declaration.project, declaration.group)) +
+        (group ? `\ngroup ${group.name}'s shared services keep their data in ${group.data}${group.host ? ` (project ${group.host}'s group_data)` : ''}\n` : ''),
       services: rendered.services,
       compose: rendered.compose,
     };
@@ -1180,7 +1204,7 @@ export class Octopod {
     await this.writeJson(join('projects', declaration.project, 'override.json'), override);
     await this.edgeUp();
     // The group's services first: the project's network to them, and its tenancies, must be there.
-    const sharedHosts = declaration.sharedServices ? await this.upShared(declaration) : [];
+    const { hosts: sharedHosts, notes: sharedNotes } = declaration.sharedServices ? await this.upShared(declaration) : { hosts: [], notes: [] };
     await this.writeJson(join('projects', declaration.project, 'hosts.json'), [...new Set([...declaration.expose.map((e) => e.host), ...sharedHosts])]);
     // compose builds an image only when it is missing: one whose recipe or build arguments
     // changed is built again here, before up recreates its container.
@@ -1208,7 +1232,7 @@ export class Octopod {
     await this.writeAllowList(declaration.project, await this.allowMembers(declaration));
     if (declaration.shareGroup && declaration.sharedServices) await this.writeAllowList(this.sharedOf(declaration.shareGroup).project, await this.sharedMembers(declaration.shareGroup));
     if (instance > 1) await this.noteInstance(name, instance, true);
-    const failed = switched ? await this.onSwitch(name, instance, declaration, switched) : [];
+    const failed = [...sharedNotes, ...(switched ? await this.onSwitch(name, instance, declaration, switched) : [])];
     // The variants beside it, as `up --variant` left them, and the one asked for now: after
     // the project, whose services they use. One that does not start is said, the project stays up.
     if (instance === 1) {
@@ -1616,6 +1640,53 @@ export class Octopod {
   }
 
   /**
+   * Where a group's shared services keep their files, data included: in the `.octopod/group/`
+   * of the registered project of the group that says `group_data: true` — they travel with
+   * it — or else in octopod's state directory.
+   */
+  async groupPlace(group: string): Promise<GroupPlace> {
+    const { project, dir: state } = this.sharedOf(group);
+    const hosts: { name: string; root: string }[] = [];
+    for (const [name, root] of Object.entries(await this.registry())) {
+      if (name === project) continue;
+      const declared = await loadDeclaration(root).catch(() => undefined);
+      if (declared?.project === name && declared.group === group && declared.groupData) hosts.push({ name, root });
+    }
+    if (hosts.length > 1) throw new OctopodError(`group ${group}: ${hosts.map((h) => h.name).join(' and ')} each say group_data: true — one project keeps the group's data`);
+    const dir = hosts[0] ? join(hosts[0].root, GROUP_DIR) : state;
+    return { name: group, stack: project, dir, data: join(dir, DATA_DIR), secrets: projectSecrets(dir, project), ...(hosts[0] ? { host: hosts[0].name } : {}) };
+  }
+
+  /** Whether a folder is where octopod keeps a group's shared services: its state's, or a project's. */
+  private isSharedRoot(root: string): boolean {
+    return dirname(root) === this.path('groups') || root.endsWith(`/${GROUP_DIR}`);
+  }
+
+  /**
+   * A group's files moved to where it now keeps them (a project said, or stopped saying,
+   * `group_data: true`), its stack down first. Refused when both places hold data: octopod
+   * does not choose between two databases. Across disks, it says the command: it never
+   * copies then deletes a database on its own.
+   */
+  private async moveGroup(group: string, from: string, to: string): Promise<string | undefined> {
+    const hasData = async (dir: string) => (await readdir(join(dir, DATA_DIR)).catch(() => [])).length > 0;
+    if (!(await hasData(from))) return undefined;
+    if (await hasData(to)) throw new OctopodError(`group ${group} has data in ${from} and in ${to}: keep one, move the other away, then up again`);
+    const { project } = this.sharedOf(group);
+    await this.down(project).catch(() => undefined);
+    // Docker's volume objects point at the old folder: forgotten, the data stays.
+    await this.forgetDataVolumes(project, 1);
+    // What is there is octopod's own rendering, with no data: made again by this up.
+    await rm(to, { recursive: true, force: true });
+    await mkdir(dirname(to), { recursive: true });
+    await rename(from, to).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'EXDEV') throw new OctopodError(`group ${group}'s data is to move from ${from} to ${to}, on another disk: with the group down, mv ${from} ${to}, then up again`);
+      throw e;
+    });
+    return `group ${group}'s files moved from ${from} to ${to}`;
+  }
+
+  /**
    * The network between a group's shared services and one project: one per project, so a
    * project reaches the shared services and nothing of the group's other projects.
    */
@@ -1673,11 +1744,29 @@ export class Octopod {
    * known in a project by the project's own name for it — then this project's tenancies made
    * in them. Returns their hosts: the project reaches them at the browser's URLs too.
    */
-  private async upShared(declaration: Prepared): Promise<string[]> {
+  private async upShared(declaration: Prepared): Promise<{ hosts: string[]; notes: string[] }> {
     const group = declaration.shareGroup!;
-    const { project, dir } = this.sharedOf(group);
+    const { project } = this.sharedOf(group);
+    const place = await this.groupPlace(group);
+    const dir = place.dir;
     const registry = await this.registry();
-    if (registry[project] && registry[project] !== dir) throw new OctopodError(`"${project}" is a registered project: group ${group}'s shared services need that name`);
+    const notes: string[] = [];
+    if (registry[project] && registry[project] !== dir) {
+      if (!this.isSharedRoot(registry[project])) throw new OctopodError(`"${project}" is a registered project: group ${group}'s shared services need that name`);
+      const moved = await this.moveGroup(group, registry[project], dir);
+      if (moved) notes.push(moved);
+    }
+    // A group born here while a project of it already has a tenant's password: its data is
+    // likely on another machine, and this group starts empty, with new passwords.
+    const fresh = (await readdir(place.data).catch(() => [])).length === 0;
+    if (fresh) {
+      const copy = await secretsFile(projectSecrets(declaration.root, declaration.project)).catch(() => ({}) as Record<string, Record<string, string>>);
+      const known = Object.keys(declaration.sharedServices ?? {}).filter((local) => copy[local] && Object.keys(copy[local]).length > 0);
+      if (known.length > 0)
+        notes.push(
+          `group ${group} starts empty in ${dir}, yet ${declaration.project} already has passwords for ${known.join(', ')}: if the group's data is on another machine, down the group, bring its folder here (${place.data}), and up again`,
+        );
+    }
     const members = (await this.membersOf(group)).filter((m) => m.name !== declaration.project);
     members.push({ name: declaration.project, base: declaration.project, instance: declaration.instance ?? 1, shared: declaration.sharedServices! });
     const servers: Record<string, { recipe: string; params: Record<string, unknown> }> = {};
@@ -1695,7 +1784,7 @@ export class Octopod {
       JSON.stringify({ project, group, compose: ['network.json'], services: Object.fromEntries(Object.entries(servers).map(([s, r]) => [s, { recipe: r.recipe, ...r.params, shared: false }])) }, null, 2) + '\n',
     );
     await writeFile(join(dir, 'network.json'), sharedNetworks(Object.keys(servers), Object.fromEntries(members.map((m) => [m.name, this.sharedNetwork(group, m.name)])), aliases));
-    if (!registry[project]) await this.writeJson('projects.json', { ...registry, [project]: dir });
+    if (registry[project] !== dir) await this.writeJson('projects.json', { ...registry, [project]: dir });
     await this.up(project);
     // A tenancy is made in a running server, ready: healthy, when it can say so.
     const serverOf = (local: string) => declaration.sharedServices![local]!.server;
@@ -1716,7 +1805,7 @@ export class Octopod {
           throw new OctopodError(`${t.tenant}'s tenancy in ${project}/${serverOf(t.service)} failed: ${e.message}`);
         });
     }
-    return this.readJson<string[]>(join('projects', project, 'hosts.json'), []);
+    return { hosts: await this.readJson<string[]>(join('projects', project, 'hosts.json'), []), notes };
   }
 
   /** The group's shared services down, once no project that uses them runs. */
@@ -2230,8 +2319,7 @@ export class Octopod {
   /** Whether a declaration is a group's shared services, the stack octopod made for them. */
   private isSharedStack(declaration: Declaration): boolean {
     if (!declaration.group) return false;
-    const { project, dir } = this.sharedOf(declaration.group);
-    return declaration.project === project && declaration.root === dir;
+    return declaration.project === this.sharedOf(declaration.group).project && this.isSharedRoot(declaration.root);
   }
 
   /**
@@ -2535,9 +2623,8 @@ export class Octopod {
     if (ids.length === 0) return [];
     type Seen = { Id: string; Name: string; Config: { Labels?: Record<string, string> | null }; NetworkSettings: { Networks?: Record<string, { Aliases?: string[] | null; DNSNames?: string[] | null }> | null } };
     const seen = JSON.parse(await this.docker.run(['inspect', ...ids]).catch(() => '[]')) as Seen[];
-    const groups = this.path('groups');
     const registry = await this.registry();
-    const sharedStacks = new Set(Object.entries(registry).filter(([, root]) => root.startsWith(groups)).map(([name]) => name));
+    const sharedStacks = new Set(Object.entries(registry).filter(([, root]) => this.isSharedRoot(root)).map(([name]) => name));
     const reach = await this.readJson<Reach[]>('reach.json', []);
     // A variant beside its project: its own containers answer on its own network only — on
     // a group's network, its `app` beside the project's is no one's business, as no shared
@@ -2601,6 +2688,7 @@ export class Octopod {
     const registry = await this.registry();
     const names = name ? [name] : Object.keys(registry);
     const projects: DiskUse[] = [];
+    const machine = await this.shareDefault();
     const of = async (path: string): Promise<number> => {
       if (instance === undefined) return sizeOf(path);
       if (instance > 1) return sizeOf(join(path, String(instance)));
@@ -2619,8 +2707,13 @@ export class Octopod {
         images += await this.imageBytes(n, false);
         leftovers += await this.imageBytes(n, true);
       }
+      const declared = await loadDeclaration(root).catch(() => undefined);
+      const shareGroup = declared ? settleSharing(declared, machine).shareGroup : undefined;
+      const group = shareGroup ? await this.groupPlace(shareGroup).catch(() => undefined) : undefined;
       projects.push({
         name: instance && instance > 1 ? instanceName(project, instance) : project,
+        root,
+        ...(group ? { group } : {}),
         data: await of(join(root, DATA_DIR)),
         home: await of(join(dir, 'home')),
         cache: await of(join(dir, 'cache')),
